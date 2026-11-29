@@ -172,24 +172,22 @@ pub const Client = struct {
         try appendCookieResponse(self.gpa, out, server_challenge, client_challenge, cookie);
     }
 
-    /// Read the cookie value for `cookie_id` from the keyring file `context`,
-    /// using raw syscalls (the std IO model needs an Io handle we do not thread).
+    /// Read the cookie value for `cookie_id` from the keyring file `context`.
     fn readCookie(self: *Client, context: []const u8, cookie_id: []const u8) Error![]u8 {
         // The default (~/.dbus-keyrings) needs env access, which this std version
         // gates behind the Io model; until the connect helper resolves it, require
         // an explicit cookie_dir.
         const dir = self.cookie_dir orelse return Error.NoCookieContext;
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = std.fmt.bufPrint(&path_buf, "{s}/{s}\x00", .{ dir, context }) catch return Error.NoCookieContext;
-        const path_z: [*:0]const u8 = @ptrCast(path.ptr);
-
-        const rc = linux.openat(linux.AT.FDCWD, path_z, .{ .ACCMODE = .RDONLY }, 0);
-        if (posix.errno(rc) != .SUCCESS) return Error.OpenFailed;
-        const fd: i32 = @intCast(rc);
-        defer _ = linux.close(fd);
+        const path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir, context }) catch return Error.NoCookieContext;
+        const file = std.Io.Dir.cwd().openFile(self.io, path, .{}) catch return Error.OpenFailed;
+        defer file.close(self.io);
 
         var buf: [8192]u8 = undefined;
-        const n = posix.read(fd, &buf) catch return Error.ReadFailed;
+        const n = file.readStreaming(self.io, &.{&buf}) catch |err| switch (err) {
+            error.EndOfStream => 0,
+            else => return Error.ReadFailed,
+        };
 
         // Each line: "<id> <creation-time> <cookie-hex>"
         var lines = std.mem.splitScalar(u8, buf[0..n], '\n');

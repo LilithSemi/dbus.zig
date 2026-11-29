@@ -15,6 +15,7 @@ pub const transport = @import("dbus/transport.zig");
 pub const auth = @import("dbus/auth.zig");
 pub const connection = @import("dbus/connection.zig");
 pub const client = @import("dbus/client.zig");
+pub const stream_client = @import("dbus/stream_client.zig");
 pub const match = @import("dbus/match.zig");
 pub const object = @import("dbus/object.zig");
 pub const interfaces = @import("dbus/interfaces.zig");

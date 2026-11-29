@@ -148,3 +148,45 @@ test "generated proxy and vtable round-trip through our daemon" {
     try testing.expect(cc.done);
     try testing.expectEqualStrings("foobar", cc.buf[0..cc.len]);
 }
+
+test "std.Io client authenticates and calls a method on a private session bus" {
+    var daemon_allocator: std.heap.DebugAllocator(.{}) = .init;
+    defer _ = daemon_allocator.deinit();
+    const gpa = daemon_allocator.allocator();
+    var daemon_io: std.Io.Threaded = .init(gpa, .{});
+    defer daemon_io.deinit();
+    var loop = try EventLoop.init(gpa);
+    defer loop.deinit();
+    const daemon = try Daemon.init(gpa, &loop, daemon_io.io());
+    defer daemon.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(testing.io, &path_buf);
+    const path = try std.fmt.bufPrint(path_buf[len..], "/bus", .{});
+    const socket = path_buf[0 .. len + path.len];
+    try daemon.listenUnix(socket, false);
+    const thread = try std.Thread.spawn(.{}, daemonThread, .{daemon});
+    defer {
+        daemon.stop();
+        thread.join();
+    }
+
+    const io = testing.io;
+    const timeout: std.Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } };
+    var bus = try dbus.stream_client.Bus.connect(testing.allocator, io, try .init(socket), std.posix.system.getuid(), timeout);
+    defer bus.deinit();
+    const reply = try bus.call(.{
+        .msg_type = .method_call,
+        .serial = 0,
+        .path = "/org/freedesktop/DBus",
+        .interface = "org.freedesktop.DBus",
+        .destination = "org.freedesktop.DBus",
+        .member = "GetId",
+    }, timeout, null);
+    defer reply.deinit(testing.allocator);
+    try testing.expectEqual(.method_return, reply.message.msg_type);
+    var reader = dbus.Reader.init(reply.message.body, reply.message.endian);
+    try testing.expectEqual(@as(usize, 32), (try reader.string()).len);
+}
